@@ -9,6 +9,27 @@ from database import (
 from utils_image import url_placeholder
 
 
+def _deteksi_base_url_otomatis():
+    """Mendeteksi otomatis URL aplikasi yang SEDANG dipakai guru untuk
+    mengakses SakuGuru, memakai `st.context.url` (tersedia sejak Streamlit
+    1.37). Ini kunci perbaikan bug "link/QR selalu localhost": begitu guru
+    membuka aplikasi versi online (mis. https://sakuguru-xyz.streamlit.app)
+    lalu membuat kuis, URL yang terdeteksi otomatis adalah URL online
+    tersebut -- BUKAN localhost lagi -- sehingga link & QR yang dibagikan
+    ke siswa benar-benar bisa diakses dari perangkat siswa manapun.
+
+    Mengembalikan None jika deteksi gagal (mis. versi Streamlit lama),
+    supaya UI bisa fallback ke input manual tanpa membuat aplikasi crash.
+    """
+    try:
+        url = st.context.url
+        if not url:
+            return None
+        return url.rstrip("/")
+    except Exception:
+        return None
+
+
 def page_bank_soal_guru():
     """Khusus role='guru' -- pemeriksaan hak akses dilakukan di app.py (routing)
     dan diulang di sini sebagai lapisan keamanan kedua (defense-in-depth)."""
@@ -157,10 +178,25 @@ def _page_buat_kuis_qr():
     if "draft_soal_kuis" not in st.session_state:
         st.session_state.draft_soal_kuis = []
 
-    # ---------------- Form: tambah SATU soal ke draft ----------------
+    # Deteksi otomatis URL aplikasi SEKALI di awal render halaman, lalu
+    # simpan ke session_state sebagai nilai awal -- supaya link & QR Code
+    # TIDAK PERNAH menampilkan 'localhost' begitu aplikasi sudah dideploy
+    # (guru tidak perlu mengetik URL secara manual lagi).
+    if "base_url_app" not in st.session_state:
+        terdeteksi = _deteksi_base_url_otomatis()
+        st.session_state.base_url_app = terdeteksi or "http://localhost:8501"
+
+    # ---------------- Pemilihan Tipe Soal (DI LUAR form) ----------------
+    # PENTING: sengaja diletakkan DI LUAR st.form(). Widget di dalam form
+    # baru "hidup" (memicu rerun) setelah tombol submit ditekan -- jadi
+    # kalau radio Tipe Soal ada DI DALAM form, memilih "Isian Singkat" TIDAK
+    # akan langsung menyembunyikan kolom Pilihan A-D (baru hilang setelah
+    # submit, membingungkan guru). Dengan diletakkan di luar form, memilih
+    # "Isian Singkat" langsung menyembunyikan kolom pilihan ganda saat itu juga.
     st.markdown("#### ➕ Tambah Soal ke Draft")
+    tipe = st.radio("Tipe Soal", ["Pilihan Ganda", "Isian Singkat"], horizontal=True, key="tipe_soal_draft")
+
     with st.form("form_tambah_soal_draft", clear_on_submit=True):
-        tipe = st.radio("Tipe Soal", ["Pilihan Ganda", "Isian Singkat"], horizontal=True)
         pertanyaan = st.text_area("Pertanyaan")
 
         a = b = c = d = ""
@@ -216,15 +252,20 @@ def _page_buat_kuis_qr():
             key="mapel_kuis_qr"
         )
 
-        # URL dasar aplikasi -- WAJIB fleksibel (bukan path lokal hardcoded)
-        # karena base URL akan berbeda antara di komputer (localhost) dan
-        # setelah dideploy ke Streamlit Community Cloud.
+        # URL dasar aplikasi -- sudah DIISI OTOMATIS lewat deteksi st.context.url
+        # di atas (anti-localhost saat sudah dideploy). Tetap bisa diedit
+        # manual sebagai jaring pengaman kalau deteksi meleset (mis. di
+        # balik custom domain/proxy).
+        base_url_saat_ini = st.session_state.base_url_app
+        if "localhost" in base_url_saat_ini or "127.0.0.1" in base_url_saat_ini:
+            st.caption("⚠️ Terdeteksi kamu masih membuka aplikasi versi lokal (localhost). Link/QR ini HANYA akan berfungsi di komputer ini. Setelah aplikasi dideploy online, buka lagi halaman ini agar URL publik terdeteksi otomatis, atau isi manual di bawah.")
+        else:
+            st.caption(f"🌐 URL aplikasi terdeteksi otomatis dari browser kamu: `{base_url_saat_ini}`")
+
         base_url = st.text_input(
             "URL Aplikasi Kamu",
-            value=st.session_state.get("base_url_app", "http://localhost:8501"),
-            help="Saat masih uji coba di komputer, biarkan default. Setelah aplikasi dideploy ke "
-                 "Streamlit Community Cloud, ganti dengan URL asli aplikasimu, contoh: "
-                 "https://sakuguru-kamu.streamlit.app"
+            value=base_url_saat_ini,
+            help="Terisi otomatis dari URL yang sedang kamu buka. Ubah manual hanya jika hasil deteksinya keliru."
         )
         st.session_state.base_url_app = base_url
 
